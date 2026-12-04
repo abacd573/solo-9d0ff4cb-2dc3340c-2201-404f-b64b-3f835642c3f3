@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "description": "出口映射空闲保活演练样例。item_timeout 为出口映射空闲时限；保活方式 fixed=固定周期、deferred=按最近一次上行推迟到临近到期再发。",
+  "profiles": [
+    {
+      "id": "keepalive-fixed",
+      "name": "开保活 · 固定周期（映射保住）",
+      "description": "终端 5pps 发包后暂停业务；每 1s 发一个保活包，45s 演练内映射始终有效。预期：映射建立 1 代、到期 0 代、实发保活数十个；对映射端口探测可经出口转发并在终端实收。",
+      "params": {
+        "drill_duration_s": 45,
+        "idle_timeout_s": 3.0,
+        "business_rate_pps": 5,
+        "business_packet_size": 64,
+        "keepalive_enabled": true,
+        "keepalive_mode": "fixed",
+        "keepalive_interval_s": 1.0,
+        "keepalive_lead_s": 0.5,
+        "probe_packet_size": 48
+      }
+    },
+    {
+      "id": "keepalive-deferred",
+      "name": "开保活 · 临近到期才发（推迟保活）",
+      "description": "同样开启保活，但不按固定周期，而是距最近一次上行 idle_timeout - lead（默认 3.0-0.5=2.5s）时才发一个。预期：保活包数明显少于固定周期方式，映射仍保持有效。",
+      "params": {
+        "drill_duration_s": 45,
+        "idle_timeout_s": 3.0,
+        "business_rate_pps": 5,
+        "business_packet_size": 64,
+        "keepalive_enabled": true,
+        "keepalive_mode": "deferred",
+        "keepalive_interval_s": 1.0,
+        "keepalive_lead_s": 0.5,
+        "probe_packet_size": 48
+      }
+    },
+    {
+      "id": "no-keepalive-expire",
+      "name": "不开保活 · 静默到期并重建",
+      "description": "关闭保活；暂停业务发包超过空闲时限后映射到期，恢复时终端换源端口，下一笔业务包建立新映射（新映射端口）。预期：旧端口探测被出口拒绝，新端口探测被转发并在终端实收。",
+      "params": {
+        "drill_duration_s": 45,
+        "idle_timeout_s": 2.0,
+        "business_rate_pps": 5,
+        "business_packet_size": 64,
+        "keepalive_enabled": false,
+        "keepalive_mode": "fixed",
+        "keepalive_interval_s": 1.0,
+        "keepalive_lead_s": 0.5,
+        "probe_packet_size": 48
+      }
+    }
+  ]
+}

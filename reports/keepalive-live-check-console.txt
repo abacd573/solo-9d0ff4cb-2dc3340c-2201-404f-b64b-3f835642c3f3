@@ -1,0 +1,27 @@
+# 真实 HTTP 空闲保活演练验证（2026-12-04T14:29:35+00:00）
+# server: PYTHONPATH=<flask-site> python3 -m app.server  WEB_PORT=8012
+
+[health] {'ok': True, 'service': 'ecn-udp-trial', 'version': '1.0.0'}
+[profiles] ['keepalive-fixed', 'keepalive-deferred', 'no-keepalive-expire']
+[启动] 20261204-142935-ka-01 终端端口 38007
+  [建映射] t=  0.0s 映射代=1 端口=46341(active) 终端端口=38007 保活实发/实收=0/0 到期=0 重建=0
+
+[开保活] 暂停业务发包，静默 2.6s（> 空闲时限 2s）…
+  [静默中] t=  2.5s 映射代=1 端口=46341(active) 终端端口=38007 保活实发/实收=5/5 到期=0 重建=0
+  [核对] 静默 2.6s 后映射仍有效，实发保活 5 个，出口实收 5 个 ✅
+  [探测] 静默期探测最近映射端口: target=latest → 端口 46341 结果=received-by-terminal 出口决策=forwarded 终端实收=True
+
+[关保活] 运行中关闭保活，继续静默 2.6s → 映射应到期…
+  [静默到期] t=  5.3s 映射代=1 端口=46341(expired) 终端端口=44743 保活实发/实收=5/5 到期=1 重建=0
+  [探测] 到期后探测旧端口: target=latest → 端口 46341 结果=rejected 出口决策=rejected 终端实收=False
+
+[恢复] 恢复业务发包 → 终端换源端口，下一笔业务包重建…
+  [已重建] t=  5.3s 映射代=2 端口=33154(active) 终端端口=44743 保活实发/实收=5/5 到期=1 重建=1
+  [核对] 旧映射端口 46341 → 新映射端口 33154；终端源端口 38007 → 44743 ✅
+  [探测] 重建后探测新端口: target=latest → 端口 33154 结果=received-by-terminal 出口决策=forwarded 终端实收=True
+  [探测] 重建后探测旧端口(previous): target=previous → 端口 46341 结果=rejected 出口决策=rejected 终端实收=False
+
+[结束] status=stopped  映射 2 代（到期 1、重建 1），实发保活 5 个，探测 转发 2/拒绝 2，终端实收 2
+[结论] 映射到期后由下一笔业务包换端口重建
+
+真实 HTTP 空闲保活演练验证全部通过 ✅

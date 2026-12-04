@@ -27,7 +27,6 @@
   <!-- ===================== 左：参数与控制 ===================== -->
   <section class="card control-card" aria-label="试跑控制">
     <h2 class="card-title">① 负载与队列参数</h2>
-
     <label class="field">
       <span class="field-label">样例负载（一键填充）</span>
       <select id="profileSelect" class="input">
@@ -257,6 +256,157 @@
       </div>
     </details>
   </section>
+
+  <!-- ===================== 空闲保活演练 ===================== -->
+  <section class="card ka-card" id="kaCard" aria-label="空闲保活演练">
+    <div class="card-head">
+      <h2 class="card-title">② 出口映射空闲保活演练（样例终端在本机实发 UDP）</h2>
+      <div class="ka-status" id="kaStatusPill" data-status="idle">
+        <span class="status-dot"></span><span id="kaStatusText">未开始</span>
+      </div>
+    </div>
+
+    <div class="ka-grid">
+      <!-- 参数与动作 -->
+      <div class="ka-panel">
+        <label class="field">
+          <span class="field-label">演练样例（一键填充）</span>
+          <select id="kaProfileSelect" class="input">
+            {% for p in drill_profiles %}
+            <option value="{{ p.id }}">{{ p.name }}</option>
+            {% endfor %}
+            <option value="custom">自定义 / 手动调整</option>
+          </select>
+          <span class="field-hint" id="kaProfileHint"></span>
+        </label>
+
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">出口映射空闲时限 <em>秒</em></span>
+            <input class="input" type="number" id="ka_idle_timeout_s" min="0.5" max="120" step="0.5" value="{{ drill_defaults.idle_timeout_s }}">
+          </label>
+          <label class="field">
+            <span class="field-label">演练时长 <em>秒</em></span>
+            <input class="input" type="number" id="ka_drill_duration_s" min="1" max="600" step="1" value="{{ drill_defaults.drill_duration_s }}">
+          </label>
+          <label class="field">
+            <span class="field-label">业务发包速率 <em>pps</em></span>
+            <input class="input" type="number" id="ka_business_rate_pps" min="0.2" max="100" step="0.2" value="{{ drill_defaults.business_rate_pps }}">
+          </label>
+          <label class="field">
+            <span class="field-label">业务包大小 <em>字节</em></span>
+            <input class="input" type="number" id="ka_business_packet_size" min="24" max="1500" step="1" value="{{ drill_defaults.business_packet_size }}">
+          </label>
+          <label class="field">
+            <span class="field-label">固定保活周期 <em>秒</em></span>
+            <input class="input" type="number" id="ka_keepalive_interval_s" min="0.15" max="120" step="0.05" value="{{ drill_defaults.keepalive_interval_s }}">
+          </label>
+          <label class="field">
+            <span class="field-label">推迟保活提前量 <em>秒</em></span>
+            <input class="input" type="number" id="ka_keepalive_lead_s" min="0.05" max="60" step="0.05" value="{{ drill_defaults.keepalive_lead_s }}">
+          </label>
+        </div>
+
+        <div class="checkbox-row">
+          <label class="check">
+            <input type="checkbox" id="ka_keepalive_enabled" checked>
+            <span>启用空闲保活（静默期由终端实发保活包续期）</span>
+          </label>
+          <label class="field ka-mode-field">
+            <span class="field-label">保活发送方式</span>
+            <select id="ka_keepalive_mode" class="input">
+              <option value="fixed">固定周期（按上面周期逐个发）</option>
+              <option value="deferred">临近到期才发（距最近一次上行 idle−提前量）</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="button-row">
+          <button class="btn btn-primary" id="kaBtnStart" type="button">▶ 开始演练</button>
+          <button class="btn" id="kaBtnStop" type="button" disabled>■ 停止</button>
+        </div>
+
+        <div class="ka-live-row">
+          <button class="btn btn-warn" id="kaBtnPause" type="button" disabled>暂停业务发包</button>
+          <button class="btn" id="kaBtnKeepalive" type="button" disabled>关闭保活</button>
+          <span class="gate-state" id="kaLiveState">业务发包：<b class="gate-open">运行</b> · 保活：<b class="gate-open">开</b></span>
+        </div>
+
+        <div class="ka-probe-row">
+          <span class="field-label">采集端下行探测</span>
+          <button class="btn btn-mini" id="kaBtnProbeLatest" type="button">→ 探测最近映射端口</button>
+          <button class="btn btn-mini" id="kaBtnProbePrevious" type="button">→ 探测上一代端口</button>
+          <span class="gate-state" id="kaProbeState">尚未发探测</span>
+        </div>
+
+        <p class="note">
+          规则：出口收到<b>首个业务包</b>才建立映射；只有出口<b>实收到</b>业务包或保活包才续期。
+          开保活时终端静默期间映射保持有效；未开保活时映射空闲到期，终端换源端口，
+          <b>下一笔业务包</b>重建映射。探测只有目标端口映射仍有效时出口才转发。
+        </p>
+      </div>
+
+      <!-- 指标与映射表 -->
+      <div class="ka-panel ka-metrics">
+        <div class="ka-stat-grid">
+          <article class="stat-card stat-mark">
+            <div class="stat-label">最近映射端口</div>
+            <div class="stat-value ka-port" id="kaLatestPort">–</div>
+            <div class="stat-sub" id="kaLatestPortSub">等待业务包建映射</div>
+          </article>
+          <article class="stat-card">
+            <div class="stat-label">上一代映射端口</div>
+            <div class="stat-value ka-port" id="kaPreviousPort">–</div>
+            <div class="stat-sub" id="kaPreviousPortSub">重建后显示旧端口</div>
+          </article>
+          <article class="stat-card stat-fb">
+            <div class="stat-label">实发保活包数</div>
+            <div class="stat-value" id="kaKeepaliveSent">–</div>
+            <div class="stat-sub" id="kaKeepaliveSub">出口实收 0</div>
+          </article>
+          <article class="stat-card stat-rate">
+            <div class="stat-label">探测在终端实收</div>
+            <div class="stat-value" id="kaProbeReceived">–</div>
+            <div class="stat-sub" id="kaProbeSub">出口转发 0 · 拒绝 0</div>
+          </article>
+          <article class="stat-card">
+            <div class="stat-label">映射建立 / 到期</div>
+            <div class="stat-value"><span id="kaCreated">–</span><small> / </small><span id="kaExpired" class="text-drop">–</span></div>
+            <div class="stat-sub" id="kaMappingSub">重建 0 次 · 有效映射 0</div>
+          </article>
+          <article class="stat-card">
+            <div class="stat-label">终端源端口 / 静默</div>
+            <div class="stat-value ka-port" id="kaTerminalPort">–</div>
+            <div class="stat-sub" id="kaSilentSub">距最近上行 –</div>
+          </article>
+        </div>
+
+        <div class="table-wrap ka-table-wrap">
+          <table class="history-table ka-table">
+            <thead>
+              <tr>
+                <th>代</th><th>终端源端口</th><th>映射端口</th><th>状态</th>
+                <th class="num">空闲时限</th><th class="num">建/到期时刻 ms</th>
+                <th class="num">业务包/保活包</th><th class="num">探测 转发/拒绝</th>
+              </tr>
+            </thead>
+            <tbody id="kaMappingBody">
+              <tr><td colspan="8" class="empty-row">尚无映射：点“开始演练”，终端首笔业务包到达出口后建立。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="ka-log">
+          <div class="card-head"><h3 class="ka-log-title">终端 / 出口动作流水</h3></div>
+          <ol class="ka-event-list" id="kaEventList">
+            <li class="empty-row">暂无动作</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+
+    <div class="verdict hidden" id="kaVerdict" role="status" aria-live="polite"></div>
+  </section>
 </main>
 
 <footer class="footer">
@@ -266,7 +416,9 @@
 <script>
   window.__BOOTSTRAP__ = {{ {
     'defaults': defaults,
-    'profiles': profiles
+    'profiles': profiles,
+    'drillDefaults': drill_defaults,
+    'drillProfiles': drill_profiles
   } | tojson }};
 </script>
 <script src="{{ url_for('static', filename='app.js') }}"></script>

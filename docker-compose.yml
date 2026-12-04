@@ -12,13 +12,14 @@ services:
       - WEB_HOST=0.0.0.0
       - WEB_PORT=8000
       - ECN_DATA_DIR=/app/data/runs
+      - DRILL_DATA_DIR=/app/data/drills
     volumes:
       # 试跑 JSON 结果落盘到宿主机，便于交付核对
       - ./data:/app/data
       - ./reports:/app/reports
     restart: unless-stopped
 
-  # 可选：容器内跑无头自测（畅通 / 中断 / 关 ECN 三组真实试跑 + 单元测试）
+  # 可选：容器内跑无头自测（ECN 四场景 + 空闲保活三场景 + 单测 + HTTP 冒烟）
   # 用法：docker compose run --rm selftest
   selftest:
     build:

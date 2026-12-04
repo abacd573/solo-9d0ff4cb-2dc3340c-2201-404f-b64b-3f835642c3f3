@@ -336,3 +336,65 @@ select.input option { background: var(--card); color: var(--text); }
   .form-grid { grid-template-columns: 1fr; }
   .subtitle { font-size: 11.5px; }
 }
+
+/* ---------------- 空闲保活演练 ---------------- */
+.ka-card { grid-column: 1 / -1; }
+.ka-card .card-head { margin-bottom: 16px; }
+.ka-status {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 6px 13px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--card-2);
+  font-size: 12.5px; font-weight: 600; white-space: nowrap;
+}
+.ka-status .status-dot { width: 9px; height: 9px; }
+.ka-status[data-status="running"] { border-color: rgba(56,189,248,.5); color: #cdeeff; }
+.ka-status[data-status="running"] .status-dot { background: var(--blue); animation: pulse 1.2s infinite; }
+.ka-status[data-status="done"] { border-color: rgba(52,211,153,.5); color: #c9f7e6; }
+.ka-status[data-status="done"] .status-dot { background: var(--green); }
+.ka-status[data-status="stopped"] { border-color: rgba(251,191,36,.5); color: #ffedc2; }
+.ka-status[data-status="stopped"] .status-dot { background: var(--amber); }
+.ka-status[data-status="error"] { border-color: rgba(248,113,113,.55); color: #ffd4d4; }
+.ka-status[data-status="error"] .status-dot { background: var(--red); }
+.ka-status[data-status="idle"] .status-dot { background: var(--text-faint); }
+
+.ka-grid { display: grid; grid-template-columns: 380px minmax(0, 1fr); gap: 18px; align-items: start; }
+.ka-panel { min-width: 0; }
+.ka-mode-field { margin: 2px 0 0; }
+.ka-live-row, .ka-probe-row {
+  display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  margin-top: 12px; padding-top: 12px; border-top: 1px dashed rgba(39,64,99,.8);
+}
+.ka-probe-row .field-label { flex: 1 1 100%; margin-bottom: 2px; }
+.ka-stat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+.ka-port { letter-spacing: .5px; }
+.ka-port-ok { color: var(--green); }
+.ka-table-wrap { max-height: 260px; overflow: auto; }
+.ka-table { min-width: 640px; }
+.ka-table th.num, .ka-table td.num { font-family: var(--mono); }
+.ka-log { margin-top: 12px; }
+.ka-log-title { margin: 0 0 8px; font-size: 13px; color: var(--text-dim); font-weight: 700; }
+.ka-event-list {
+  list-style: none; margin: 0; padding: 8px 10px;
+  max-height: 190px; overflow-y: auto;
+  background: #0d1830; border: 1px solid var(--border); border-radius: 10px;
+  font-size: 12.5px;
+}
+.ka-event { display: flex; gap: 9px; padding: 3px 0; border-bottom: 1px solid rgba(39,64,99,.35); }
+.ka-event:last-child { border-bottom: none; }
+.ka-event-t { font-family: var(--mono); color: var(--text-faint); flex: none; width: 44px; text-align: right; }
+.ka-event-mapping-created span:last-child,
+.ka-event-probe-forwarded span:last-child,
+.ka-event-probe-received span:last-child { color: var(--green); }
+.ka-event-mapping-expired span:last-child,
+.ka-event-probe-rejected span:last-child,
+.ka-event-orphan-keepalive span:last-child { color: var(--red); }
+.ka-event-keepalive-sent span:last-child { color: var(--purple); }
+.ka-event-terminal-port-changed span:last-child { color: var(--amber); }
+.ka-event-list .empty-row { border: none; padding: 12px 0 !important; }
+
+@media (max-width: 1180px) {
+  .ka-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .ka-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

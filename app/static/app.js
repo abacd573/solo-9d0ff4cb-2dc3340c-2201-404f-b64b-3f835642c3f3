@@ -473,3 +473,330 @@
     setInterval(refreshHistory, 2500);
   });
 })();
+
+/* =====================================================================
+ * 出口映射空闲保活演练（与上面的 ECN 试跑共用页面，互不影响）
+ * ===================================================================== */
+(function () {
+  "use strict";
+
+  var BOOT = window.__BOOTSTRAP__ || {};
+  var $ = function (id) { return document.getElementById(id); };
+  var activeStatuses = ["starting", "running", "stopping"];
+  var drill = null;
+  var lastProbe = null;
+
+  function setText(id, text) { var el = $(id); if (el) el.textContent = text; }
+  function fmt(n) {
+    if (n === null || n === undefined || Number.isNaN(n)) return "–";
+    return Number(n).toLocaleString("zh-CN");
+  }
+  function num(id, fallback) {
+    var v = parseFloat($(id).value);
+    return Number.isFinite(v) ? v : fallback;
+  }
+
+  function collectParams() {
+    return {
+      drill_duration_s: num("ka_drill_duration_s", 45),
+      idle_timeout_s: num("ka_idle_timeout_s", 3),
+      business_rate_pps: num("ka_business_rate_pps", 5),
+      business_packet_size: parseInt($("ka_business_packet_size").value, 10) || 64,
+      keepalive_enabled: $("ka_keepalive_enabled").checked,
+      keepalive_mode: $("ka_keepalive_mode").value,
+      keepalive_interval_s: num("ka_keepalive_interval_s", 1),
+      keepalive_lead_s: num("ka_keepalive_lead_s", 0.5)
+    };
+  }
+
+  function fillForm(p) {
+    if (!p) return;
+    if (p.drill_duration_s !== undefined) $("ka_drill_duration_s").value = p.drill_duration_s;
+    if (p.idle_timeout_s !== undefined) $("ka_idle_timeout_s").value = p.idle_timeout_s;
+    if (p.business_rate_pps !== undefined) $("ka_business_rate_pps").value = p.business_rate_pps;
+    if (p.business_packet_size !== undefined) $("ka_business_packet_size").value = p.business_packet_size;
+    if (p.keepalive_interval_s !== undefined) $("ka_keepalive_interval_s").value = p.keepalive_interval_s;
+    if (p.keepalive_lead_s !== undefined) $("ka_keepalive_lead_s").value = p.keepalive_lead_s;
+    if (p.keepalive_mode !== undefined) $("ka_keepalive_mode").value = p.keepalive_mode;
+    if (p.keepalive_enabled !== undefined) $("ka_keepalive_enabled").checked = !!p.keepalive_enabled;
+  }
+
+  function initProfiles() {
+    var sel = $("kaProfileSelect");
+    if (!sel) return;
+    var list = BOOT.drillProfiles || [];
+    sel.innerHTML = "";
+    list.forEach(function (p) {
+      var opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = p.name;
+      sel.appendChild(opt);
+    });
+    var custom = document.createElement("option");
+    custom.value = "custom";
+    custom.textContent = "自定义 / 手动调整";
+    sel.appendChild(custom);
+    function apply() {
+      var prof = list.find(function (p) { return p.id === sel.value; });
+      if (prof) {
+        fillForm(prof.params);
+        $("kaProfileHint").textContent = prof.description || "";
+      } else {
+        $("kaProfileHint").textContent = "手动调整参数后点“开始演练”。";
+      }
+    }
+    sel.addEventListener("change", apply);
+    sel.value = list[0] ? list[0].id : "custom";
+    apply();
+  }
+
+  function post(url, body) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {})
+    }).then(function (res) {
+      return res.json().then(function (data) { return { ok: res.ok, status: res.status, data: data }; });
+    });
+  }
+
+  function startDrill() {
+    $("kaBtnStart").disabled = true;
+    post("/api/drills", { params: collectParams() }).then(function (r) {
+      if (!r.ok) {
+        alert("启动演练失败：" + (r.data && r.data.error ? r.data.error : r.status));
+        $("kaBtnStart").disabled = false;
+        return;
+      }
+      drill = r.data;
+      lastProbe = null;
+      render();
+      refresh();
+    }).catch(function (e) { alert("请求失败：" + e); $("kaBtnStart").disabled = false; });
+  }
+
+  function stopDrill() {
+    post("/api/drills/stop", {}).then(refresh).catch(function (e) { alert("停止失败：" + e); });
+  }
+
+  function togglePause() {
+    var paused = !(drill && drill.paused);
+    post("/api/drills/pause", { paused: paused }).then(refresh).then(function () {
+      if (paused) alert("已暂停样例终端业务发包。保活仍继续；静默观察映射端口是否保住。\n（未开保活时，静默超过空闲时限后映射会到期。）");
+    }).catch(function (e) { alert("暂停请求失败：" + e); });
+  }
+
+  function toggleKeepalive() {
+    var enabled = !(drill && drill.keepalive_enabled);
+    post("/api/drills/keepalive", { enabled: enabled }).then(refresh).catch(function (e) { alert("保活切换失败：" + e); });
+  }
+
+  function sendProbe(target) {
+    post("/api/drills/probe", { target: target }).then(function (r) {
+      if (!r.ok) {
+        alert("探测失败：" + (r.data && r.data.error ? r.data.error : r.status));
+        return;
+      }
+      lastProbe = r.data;
+      render();
+      refresh();
+    }).catch(function (e) { alert("探测请求失败：" + e); });
+  }
+
+  function outcomeText(p) {
+    if (!p) return "–";
+    var map = {
+      "received-by-terminal": "终端已实收",
+      "rejected": "出口拒绝（映射失效）",
+      "forwarded-not-received": "出口已转发，终端未实收",
+      "send-failed": "发送失败",
+      "no-egress-record": "出口无记录",
+      "unnamed": "出口无记录"
+    };
+    return map[p.outcome || p.egress_decision] || (p.outcome || p.egress_decision || "–");
+  }
+
+  function render() {
+    var d = drill;
+    var active = d && activeStatuses.indexOf(d.status) >= 0;
+    var pill = $("kaStatusPill");
+    var statusMap = {
+      idle: ["未开始", "idle"], starting: ["启动中…", "running"], running: ["演练中", "running"],
+      stopping: ["收尾中…", "running"], done: ["已完成", "done"], stopped: ["已停止", "stopped"],
+      error: ["异常", "error"]
+    };
+    var key = d ? d.status : "idle";
+    var mapped = statusMap[key] || ["未知", "idle"];
+    pill.dataset.status = mapped[1];
+    setText("kaStatusText", d && d.drill_id ? mapped[0] + " · " + d.drill_id : mapped[0]);
+
+    $("kaBtnStart").disabled = !!active;
+    $("kaBtnStop").disabled = !active;
+    $("kaBtnPause").disabled = !active;
+    $("kaBtnKeepalive").disabled = !active;
+    $("kaBtnProbeLatest").disabled = !(d && d.latest_mapping);
+    $("kaBtnProbePrevious").disabled = !(d && d.previous_mapping);
+
+    var paused = !!(d && d.paused);
+    var kaOn = !!(d && d.keepalive_enabled);
+    $("kaBtnPause").textContent = paused ? "恢复业务发包" : "暂停业务发包";
+    $("kaBtnPause").classList.toggle("is-blocking", paused);
+    $("kaBtnKeepalive").textContent = kaOn ? "关闭保活" : "开启保活";
+    $("kaBtnKeepalive").classList.toggle("is-blocking", !kaOn);
+    $("kaLiveState").innerHTML = "业务发包：" + (paused
+      ? '<b class="gate-closed">已暂停</b>' : '<b class="gate-open">运行</b>')
+      + " · 保活：" + (kaOn ? '<b class="gate-open">开</b>' : '<b class="gate-closed">关</b>');
+
+    if (!d) {
+      ["kaLatestPort", "kaPreviousPort", "kaKeepaliveSent", "kaProbeReceived",
+       "kaCreated", "kaExpired", "kaTerminalPort"].forEach(function (id) { setText(id, "–"); });
+      setText("kaLatestPortSub", "等待业务包建映射");
+      setText("kaKeepaliveSub", "出口实收 0");
+      setText("kaProbeSub", "出口转发 0 · 拒绝 0");
+      setText("kaMappingSub", "重建 0 次 · 有效映射 0");
+      setText("kaSilentSub", "距最近上行 –");
+      $("kaMappingBody").innerHTML = '<tr><td colspan="8" class="empty-row">尚无映射：点“开始演练”，终端首笔业务包到达出口后建立。</td></tr>';
+      $("kaEventList").innerHTML = '<li class="empty-row">暂无动作</li>';
+      $("kaProbeState").textContent = "尚未发探测";
+      renderVerdict(null);
+      return;
+    }
+
+    var c = d.counters || {};
+    var ms = d.mapping_stats || {};
+    var latestM = d.latest_mapping;
+    var prevM = d.previous_mapping;
+
+    setText("kaLatestPort", latestM ? String(latestM.mapping_port) : "–");
+    if (latestM) {
+      setText("kaLatestPortSub", "第 " + latestM.generation + " 代 · " +
+        (latestM.state === "active" ? "有效，约 " + latestM.expires_in_s + "s 后可到期" : "已失效")
+        + " · 终端 " + latestM.terminal_port);
+    } else {
+      setText("kaLatestPortSub", "等待业务包建映射");
+    }
+    setText("kaPreviousPort", prevM ? String(prevM.mapping_port) : "–");
+    setText("kaPreviousPortSub", prevM
+      ? "第 " + prevM.generation + " 代 · " + (prevM.state === "active" ? "仍有效" : "已失效")
+        + " · 终端 " + prevM.terminal_port
+      : "重建后显示旧端口");
+
+    setText("kaKeepaliveSent", fmt(c.keepalives_sent || 0));
+    setText("kaKeepaliveSub", "出口实收 " + fmt(c.keepalives_received || 0) +
+      " · 孤立保活 " + fmt(c.orphan_keepalives || 0));
+
+    var recvCount = c.probes_received_by_terminal || 0;
+    setText("kaProbeReceived", fmt(recvCount));
+    setText("kaProbeSub", "发出 " + fmt(c.probes_sent || 0) + " · 出口转发 " +
+      fmt(c.probes_forwarded || 0) + " · 拒绝 " + fmt(c.probes_rejected || 0));
+
+    setText("kaCreated", fmt(ms.created || 0));
+    setText("kaExpired", fmt(ms.expired || 0));
+    setText("kaMappingSub", "重建 " + fmt(ms.rebuilds || 0) + " 次 · 有效映射 " +
+      fmt(ms.active_count || 0));
+
+    setText("kaTerminalPort", String(d.terminal_port || "–"));
+    var t = d.terminal || {};
+    if (d.latest && d.latest.t && t.last_uplink_ms != null) {
+      var silent = Math.max(0, (d.latest.t * 1000 - t.last_uplink_ms) / 1000);
+      setText("kaSilentSub", "最近上行 " + (t.last_uplink_kind === "business" ? "业务包" : "保活包") +
+        " · 静默 " + silent.toFixed(1) + "s / 时限 " +
+        ((d.params && d.params.idle_timeout_s) || "?") + "s");
+    } else {
+      setText("kaSilentSub", "距最近上行 –");
+    }
+
+    if (lastProbe) {
+      $("kaProbeState").textContent = "上次探测 → 端口 " + lastProbe.target_port +
+        "：" + outcomeText(lastProbe);
+    }
+
+    // 映射表
+    var body = $("kaMappingBody");
+    var rows = d.mappings || [];
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="8" class="empty-row">尚无映射。</td></tr>';
+    } else {
+      body.innerHTML = "";
+      rows.slice().reverse().forEach(function (m) {
+        var tr = document.createElement("tr");
+        tr.innerHTML =
+          "<td class='num'>" + m.generation + "</td>" +
+          "<td class='num'>" + m.terminal_port + "</td>" +
+          "<td class='num'>" + (m.state === "active" ? "<b class='ka-port-ok'>" + m.mapping_port + "</b>" : "<s>" + m.mapping_port + "</s>") + "</td>" +
+          "<td><span class='badge " + (m.state === "active" ? "done" : "error") + "'>" +
+            (m.state === "active" ? "有效" : "已到期") + "</span></td>" +
+          "<td class='num'>" + m.idle_timeout_s + "s</td>" +
+          "<td class='num'>" + m.created_ms + " / " + (m.expired_at_ms == null ? "–" : m.expired_at_ms) + "</td>" +
+          "<td class='num'>" + m.business_received + " / " + m.keepalives_received + "</td>" +
+          "<td class='num'>" + m.probes_forwarded + " / " + m.probes_rejected + "</td>";
+        body.appendChild(tr);
+      });
+    }
+
+    // 动作流水
+    var ev = (d.terminal && d.terminal.events) || [];
+    var list = $("kaEventList");
+    if (!ev.length) {
+      list.innerHTML = '<li class="empty-row">暂无动作</li>';
+    } else {
+      list.innerHTML = "";
+      ev.slice(-16).forEach(function (e) {
+        var li = document.createElement("li");
+        li.className = "ka-event ka-event-" + (e.kind || "other");
+        li.innerHTML = "<span class='ka-event-t'>" + (e.at_ms / 1000).toFixed(1) + "s</span>" +
+          "<span>" + escapeHtml(e.text) + "</span>";
+        list.appendChild(li);
+      });
+    }
+
+    renderVerdict(d.verdict);
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (ch) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+    });
+  }
+
+  function renderVerdict(v) {
+    var box = $("kaVerdict");
+    if (!v) { box.className = "verdict hidden"; box.innerHTML = ""; return; }
+    box.className = "verdict " + (v.level || "info");
+    var title = document.createElement("h3");
+    title.textContent = (v.level === "ok" ? "✅ " : v.level === "warn" ? "⚠️ " :
+      v.level === "error" ? "❌ " : "ℹ️ ") + v.title;
+    var ul = document.createElement("ul");
+    (v.lines || []).forEach(function (line) {
+      var li = document.createElement("li");
+      li.textContent = line;
+      ul.appendChild(li);
+    });
+    box.innerHTML = "";
+    box.appendChild(title);
+    box.appendChild(ul);
+  }
+
+  function refresh() {
+    return fetch("/api/drills/current").then(function (r) { return r.json(); }).then(function (data) {
+      // 仅当页面已经在此演练上，才在打开页面时自动接管进行中的演练
+      drill = data.drill || null;
+      render();
+    }).catch(function () { /* 网络抖动保留旧画面 */ });
+  }
+
+  function bind() {
+    if (!$("kaCard")) return;
+    initProfiles();
+    $("kaBtnStart").addEventListener("click", startDrill);
+    $("kaBtnStop").addEventListener("click", stopDrill);
+    $("kaBtnPause").addEventListener("click", togglePause);
+    $("kaBtnKeepalive").addEventListener("click", toggleKeepalive);
+    $("kaBtnProbeLatest").addEventListener("click", function () { sendProbe("latest"); });
+    $("kaBtnProbePrevious").addEventListener("click", function () { sendProbe("previous"); });
+    refresh();
+    setInterval(refresh, 600);
+  }
+
+  document.addEventListener("DOMContentLoaded", bind);
+})();

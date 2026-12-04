@@ -84,6 +84,68 @@ def main() -> int:
     assert r.status_code == 200 and r.get_json()["blocked"] is False
     print("[PASS] POST /api/runs/gate 切换回告闸门")
 
+    # ---------------- 空闲保活演练（同一 app 的 DrillRunner） ----------------
+    drill_client = app.test_client()
+    r = drill_client.get("/api/drills/profiles")
+    assert r.status_code == 200
+    profiles = r.get_json()["profiles"]
+    assert len(profiles) >= 3, len(profiles)
+    print(f"[PASS] GET /api/drills/profiles 加载 {len(profiles)} 个保活样例")
+
+    r = drill_client.post("/api/drills", json={"params": {
+        "drill_duration_s": 10, "idle_timeout_s": 2.0,
+        "business_rate_pps": 5, "keepalive_enabled": True,
+        "keepalive_mode": "fixed", "keepalive_interval_s": 0.6,
+    }})
+    assert r.status_code == 201, (r.status_code, r.data)
+    drill_id = r.get_json()["drill_id"]
+    print(f"[PASS] POST /api/drills 启动 {drill_id}")
+
+    deadline = time.time() + 5
+    cur = None
+    while time.time() < deadline:
+        cur = drill_client.get("/api/drills/current").get_json()["drill"]
+        if cur and cur.get("latest_mapping"):
+            break
+        time.sleep(0.05)
+    assert cur and cur["latest_mapping"], "等待映射超时"
+    print(f"[PASS] 首笔业务包建立映射端口 {cur['latest_mapping']['mapping_port']}")
+
+    # 暂停业务，保活续期；运行中探测
+    r = drill_client.post("/api/drills/pause", json={"paused": True})
+    assert r.status_code == 200 and r.get_json()["paused"] is True
+    time.sleep(2.4)
+    cur = drill_client.get("/api/drills/current").get_json()["drill"]
+    assert cur["mapping_stats"]["expired"] == 0, cur["mapping_stats"]
+    assert cur["counters"]["keepalives_sent"] > 0, cur["counters"]
+    print(f"[PASS] 静默 2.4s 映射仍有效；实发保活 {cur['counters']['keepalives_sent']} 个")
+
+    r = drill_client.post("/api/drills/probe", json={"target": "latest"})
+    assert r.status_code == 200 and r.get_json()["outcome"] == "received-by-terminal", r.get_json()
+    print(f"[PASS] POST /api/drills/probe → 终端实收探测（端口 {r.get_json()['target_port']}）")
+
+    r = drill_client.post("/api/drills/keepalive", json={"enabled": False})
+    assert r.status_code == 200 and r.get_json()["keepalive_enabled"] is False
+    r = drill_client.post("/api/drills/keepalive", json={"enabled": True})
+    assert r.status_code == 200
+    print("[PASS] 运行中保活开关切换")
+
+    r = drill_client.post("/api/drills/stop", json={})
+    assert r.status_code == 200
+    for _ in range(40):
+        cur = drill_client.get("/api/drills/current").get_json()["drill"]
+        if cur and cur["status"] in ("done", "stopped", "error"):
+            break
+        time.sleep(0.25)
+    assert cur["status"] in ("stopped", "done"), cur["status"]
+    print(f"[PASS] 保活演练结束：{cur['final']['summary']}")
+
+    r = drill_client.get(f"/api/drills/{drill_id}")
+    assert r.status_code == 200 and r.get_json()["drill"]["drill_id"] == drill_id
+    r = drill_client.get("/api/drills/history")
+    assert drill_id in [h["drill_id"] for h in r.get_json()["history"]]
+    print("[PASS] GET /api/drills/<id> 与 /api/drills/history 均含本轮")
+
     print("\nHTTP 冒烟全部通过 ✅")
     return 0
 

@@ -112,19 +112,79 @@ Ran 11 tests in 0.052s — OK
 7. **宿主调度抖动**会让瞬时 pps 采样出现单点头（已用中位数末段指标缓解）；高负载机器上如需更严格阈值，可增大时长或在 `scripts/selftest.py` 调整断言余量。
 8. 页面未做浏览器端自动化截图（环境无 Chromium）；UI 正确性由模板/JS 语法、元素 ID 一致性、API 数据契约与 HTTP 轮询日志间接保证。
 
-## 6. 复现实验的最短命令
+## 6. 增补：出口映射空闲保活演练（同一页面的 ② 面板）
+
+### 6.1 需求对照
+
+| 需求 | 实现 | 状态 |
+| --- | --- | --- |
+| 给 UDP 试跑页加空闲保活演练 | 页面新增 `② 出口映射空闲保活演练` 全宽面板（模板/样式/JS 与 ECN 面板并列，互不影响）；API 前缀 `/api/drills/*` | ✅ |
+| 网管可设出口映射的空闲时限 | 参数 `idle_timeout_s`（0.5–120s）页面可调；空闲判定 `now - last_activity >= idle_timeout` | ✅ 实测 |
+| 选择是否保活 | 复选框 + 运行中“开启/关闭保活”按钮；`POST /api/drills/keepalive` | ✅ 实测 |
+| 暂停或恢复样例终端的业务发包 | 运行中按钮；`POST /api/drills/pause`；暂停只停业务包，保活照常 | ✅ 实测 |
+| 样例在本机实发 UDP | 终端为真实 `AF_INET/SOCK_DGRAM` 套接字，业务/保活包经 127.0.0.1 内核协议栈实发；出口入口与映射端口也是真实 socket | ✅ 实测 |
+| 出口收到首个业务包才建立映射 | `MappingStore.on_business` 首次见终端地址建映射；保活只调 `on_keepalive`（无有效映射返回 None，计“孤立保活”，不建立） | ✅ 单测+实测 |
+| 只有实收到业务包或保活包才续期 | 续期只在出口 `recvmsg` 实收时用实收 monotonic 时刻；终端自记发送时刻只用于终端侧排程，不参与出口续期 | ✅ 单测+实测 |
+| 开保活时终端静默期间保住映射 | 终端静默期实发保活；出口实收即续期；静默 2.6s（> 2s 时限）映射仍有效 | ✅ 实测 |
+| 可以定时发 | `keepalive_mode=fixed`，按 `keepalive_interval_s` 固定周期 | ✅ 实测 |
+| 也可以按最近一次上行推迟到临近到期再发 | `keepalive_mode=deferred`，距最近一次上行 `idle_timeout - lead` 秒才发；实测首个保活静默 1.53s（设定 1.5s） | ✅ 实测 |
+| 映射到期后由下一笔业务包换个端口重建 | 终端静默满一个空闲时限换源端口；新业务包在新地址建新一代映射、分配新映射端口 | ✅ 单测+实测 |
+| 采集端可从网页向最近用过的映射端口发下行探测 | 页面“探测最近映射端口/上一代端口”按钮；`POST /api/drills/probe`；采集端真实 socket 发 `PRB1` 到映射端口 | ✅ 实测 |
+| 重建后可选新旧端口 | 探测目标 `latest` / `previous` / 具体端口号 | ✅ 实测 |
+| 目标端口映射仍有效，出口才转发 | 每个映射端口独立出口 socket；探测到达当下查 `is_active`，有效才转发，失效计“拒绝” | ✅ 实测 |
+| 页面显示端口、探测是否在终端实收、实发保活包数 | 指标卡：最近/上一代映射端口、实发保活包数（含出口实收）、探测终端实收数、映射建立/到期、终端源端口/静默；映射表逐代；动作流水逐条 | ✅ |
+| 用 Docker Compose 启动 | 同一镜像/服务；新增 `DRILL_DATA_DIR=/app/data/drills` 与目录；`selftest` 服务运行的一键脚本已含保活自测 | ✅ 静态核对（本环境无 docker） |
+| 完工前核对改动、自测静默保活/到期/重建新旧端口 | 新增 16 条纯逻辑单测、保活三场景 33 断言无头自测、HTTP 冒烟（test_client）与真实 HTTP 实况脚本；均通过（见 6.3） | ✅ |
+
+### 6.2 实现结构
+
+- `app/keepalive.py`：纯逻辑层。`Mapping`（代/终端地址/映射端口/最近活动/实收计数）、`MappingStore`（建映射、续期、到期标记、按地址/端口查找、重建计数）、`keepalive_gap`（fixed/deferred 间隔）、`should_send_keepalive`（静默达到间隔且未到时限才发；静默已超过时限不再补发）。不含 socket，可用假时钟单测。
+- `app/ka_protocol.py`：上行 `UPLK`（业务/保活两种 kind，含 drill_id/seq/发送时刻）与探测 `PRB1`（probe_id/drill_id）编解码；探测带 probe_id 以便终端把“实际收到的那一笔”原样回读，页面据此区分“出口转发”与“终端实收”。
+- `app/drill.py`：`DrillRunner`/`Drill`。启动时先绑定终端 socket 与出口入口 socket（初始状态即显示真实端口），线程：`terminal`（业务节拍、保活排程、读探测、静默到期换端口）、`egress-ingress`（收上行、建映射/续期/孤立保活）、`egress-expiry`（每 50ms 标记到期）、`sampler`，以及每个映射端口一个 `probe-slot`（按当下映射有效性转发/拒绝探测）。终局按实际观测生成结论并落盘 `data/drills/<drill_id>.json`。
+- 页面：`app/templates/index.html` 新增 ② 面板与 bootstrap 的 `drillDefaults/drillProfiles`；`app/static/app.js` 末尾独立 IIFE；`app/static/styles.css` 追加 `.ka-*` 样式。ECN 面板代码未改动。
+- `samples/keepalive-drills.json`：固定周期 / 推迟保活 / 不开保活到期重建 3 个样例。
+
+### 6.3 实测结果（2026-12-04，本机 Linux 6.8 / Python 3.11.2）
+
+1. **纯逻辑单测** `tests/test_keepalive.py`：16/16 通过（首包建映射、保活不建映射、按最近活动严格到期、到期后旧地址不复活、换端口重建新映射、旧地址不能续新映射、到期后保活成孤立保活、fixed/deferred 间隔与排程、协议编解码与坏包拒绝）。全量单测 **27/27 通过**。
+2. **保活无头自测** `scripts/keepalive_selftest.py` → `reports/keepalive-selftest.json`：**33/33 断言通过**，三场景 detail：
+   - **K1 固定周期**（时限 2s、周期 0.6s，暂停业务 2.6s）：映射 `created=1 / expired=0`，静默期保活实发 4、出口实收 4，相邻保活间隔实测 `[0.6, 0.6, 0.6]`；静默期探测 → `received-by-terminal`（终端实收）。
+   - **K2 推迟保活**（时限 2s、提前量 0.5s）：2.6s 静默内实发保活仅 1 个（等效 fixed 约 4 个），首个保活静默 **1.53s**（期望 ≈1.50s），映射 `expired=0`；探测仍 `received-by-terminal`。
+   - **K3 不开保活 + 到期重建**（时限 2s）：旧端口到期前探测 `received-by-terminal`；静默 2.5s 后 `expired=1`，旧端口探测 `rejected`；恢复后建第 2 代映射，旧端口 `46102 → 新端口 46771`、终端源端口 `56881 → 57933`；新端口探测 `received-by-terminal`，`previous` 探测 `rejected`；终局 `created=2, expired=1, rebuilds=1`。
+3. **HTTP 冒烟**（Flask test_client，`scripts/http_smoke.py`）：`/api/drills/profiles` 3 样例、启动、首包建映射、暂停静默 2.4s 映射仍有效（保活 4 个）、`/api/drills/probe` 终端实收、运行中开关保活、停止与详情/历史均通过。
+4. **真实 HTTP 实况**（`scripts/keepalive_live_check.py` 对运行中的 Flask 服务器，日志 `reports/keepalive-live-check-console.txt`）：开保活静默 2.6s 映射仍有效（保活实发/实收 5/5）→ 探测 `received-by-terminal`；运行中关保活再静默 2.6s → `expired=1`，旧端口探测 `rejected`；恢复业务 → 映射端口 `60574 → 54439`、终端端口 `32780 → 46916`，新端口探测实收、`previous` 拒绝；结束摘要 `映射 2 代（到期 1、重建 1），实发保活 5 个，探测 转发 2/拒绝 2，终端实收 2`。
+5. **页面一致性**：`GET /` 200（约 28.6KB）含 ② 面板；`node --check app.js` 通过；JS 引用的 **81 个元素 ID 在模板中全部存在**、无重复 ID；Python 全模块 `py_compile` 通过。
+
+### 6.4 本次改动核对中发现并修复
+
+1. 初版 `drill.py` 草稿把探测转发嵌在入口 socket 上、用 “始终为 False” 的分支推导目标，逻辑不通 → 重写为“每个映射端口一个 slot socket”的清晰布局。
+2. `start()` 原先由监督线程绑定 socket，API 首次返回时 `terminal_port=0` → 改为在 `start()` 内先绑定再返回，页面立即能看到真实端口。
+3. 保活自测里一条断言只写 `True` 没有实际核对 → 改为从终端记录的实际上行时刻计算相邻保活间隔（实测 0.6s）；并为推迟保活增加“静默触发点 ≈ idle−lead”（实测 1.53s）。
+4. 结论横幅原先只看启动参数（运行中关掉保活会误报“开保活保住”）→ 改为依据本轮实际观测（到期/重建、旧端口拒绝、新端口实收、实发保活数）判定。
+5. `deferred` 排程的静默起点在发出保活后没有前移，会把同一静默周期反复触发 → 改为每次上行（业务或保活）后均以该时刻为锚点重新排程。
+
+### 6.5 未完成项 / 局限（本次增补部分）
+
+1. Docker 仍未实际构建（本环境无 docker CLI/daemon）；Compose 仅做静态核对（新增 `DRILL_DATA_DIR` 与 `/app/data/drills` 目录，`selftest` 服务的一键脚本已含保活自测）。
+2. 映射是**用户态可控模型**（进程内映射表 + 每映射端口一个回环 socket），用于精确计数与对照；不经过真实 NAT/防火墙，也不验证真实设备空闲老化行为。报文本身是真实 UDP。
+3. “暂停业务发包”是发包路径停发，不是断开链路；暂停期间终端仍可收下行探测（真实 socket 仍绑定）。
+4. 保活间隔/提前量与空闲时限的约束在 API 校验（fixed 周期不得大于时限、deferred 提前量须小于时限），但终端排程与出口老化存在毫秒级时钟差，极紧的参数（如提前量 0.05s）可能观察到到期与保活竞争。
+5. 页面仍无浏览器自动化截图；UI 正确性由模板渲染、JS 语法、ID 一致性与 API 契约/实况日志间接保证。
+
+## 7. 复现实验的最短命令
 
 ```bash
 # 一键（本地，需 python3；HTTP 冒烟步骤需要 Flask）
 pip install -r requirements.txt          # 或使用已装好 Flask 的解释器
-bash scripts/run_selftest.sh             # 11 单测 + 33 断言四场景 + HTTP 冒烟
+bash scripts/run_selftest.sh             # 27 单测 + ECN 33 断言 + 保活 33 断言 + HTTP 冒烟
 
 # 网页
-python -m app.server                     # 打开 http://localhost:8000
+python -m app.server                     # 打开 http://localhost:8000（② 面板即保活演练）
 # 另一终端：真实 HTTP 两轮对照 + 运行中闸门验证
 python3 scripts/http_live_check.py
+python3 scripts/keepalive_live_check.py  # 真实 HTTP 保活/到期/重建/新旧端口验证
 
 # Docker
 docker compose up --build                # 网页验证
-docker compose run --rm selftest         # 容器内自测
+docker compose run --rm selftest         # 容器内自测（含保活自测）
 ```

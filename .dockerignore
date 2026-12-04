@@ -6,6 +6,7 @@ __pycache__
 .venv
 venv
 data/runs/*.json
+data/drills/*.json
 reports/*.json
 reports/*.txt
 reports/*.log

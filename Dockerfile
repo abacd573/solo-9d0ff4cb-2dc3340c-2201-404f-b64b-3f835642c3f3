@@ -22,7 +22,9 @@ COPY scripts ./scripts
 COPY tests ./tests
 
 # 运行期结果目录（宿主机可通过 compose 卷挂载 reports/ 与 data/）
-RUN mkdir -p /app/data/runs /app/reports
+RUN mkdir -p /app/data/runs /app/data/drills /app/reports
+
+ENV DRILL_DATA_DIR=/app/data/drills
 
 EXPOSE 8000
 

@@ -15,7 +15,13 @@ import os
 
 from flask import Flask, jsonify, render_template, request
 
-from .config import DEFAULT_PARAMS, load_profiles
+from .config import (
+    DEFAULT_PARAMS,
+    DRILL_DEFAULT_PARAMS,
+    load_drill_profiles,
+    load_profiles,
+)
+from .drill import DrillRunner
 from .runner import TestRunner
 
 logging.basicConfig(
@@ -35,6 +41,8 @@ def create_app() -> Flask:
     app.config["JSON_AS_ASCII"] = False
     runner = TestRunner()
     app.extensions["ecn_runner"] = runner
+    drill_runner = DrillRunner()
+    app.extensions["drill_runner"] = drill_runner
 
     # ------------------------------------------------------------------
     # 页面
@@ -45,6 +53,8 @@ def create_app() -> Flask:
             "index.html",
             defaults=DEFAULT_PARAMS,
             profiles=load_profiles(),
+            drill_defaults=DRILL_DEFAULT_PARAMS,
+            drill_profiles=load_drill_profiles(),
         )
 
     # ------------------------------------------------------------------
@@ -110,11 +120,96 @@ def create_app() -> Flask:
             return jsonify({"error": "run not found"}), 404
         return jsonify({"run": status})
 
+    # ------------------------------------------------------------------
+    # 空闲保活演练 API
+    # ------------------------------------------------------------------
+    @app.get("/api/drills/profiles")
+    def api_drill_profiles():
+        return jsonify({
+            "profiles": load_drill_profiles(),
+            "defaults": DRILL_DEFAULT_PARAMS,
+        })
+
+    @app.post("/api/drills")
+    def api_drill_start():
+        body = request.get_json(silent=True) or {}
+        params = body.get("params", body)
+        try:
+            return jsonify(drill_runner.start(params)), 201
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 409
+
+    @app.post("/api/drills/stop")
+    def api_drill_stop():
+        try:
+            return jsonify(drill_runner.request_stop())
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 409
+
+    @app.post("/api/drills/keepalive")
+    def api_drill_keepalive():
+        """运行中开启/关闭保活：{"enabled": true|false}。"""
+        body = request.get_json(silent=True) or {}
+        enabled = bool(body.get("enabled", True))
+        try:
+            return jsonify(drill_runner.set_keepalive(enabled))
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 409
+
+    @app.post("/api/drills/pause")
+    def api_drill_pause():
+        """暂停/恢复样例终端业务发包：{"paused": true|false}（保活不受影响）。"""
+        body = request.get_json(silent=True) or {}
+        paused = bool(body.get("paused", False))
+        try:
+            return jsonify(drill_runner.set_paused(paused))
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 409
+
+    @app.post("/api/drills/probe")
+    def api_drill_probe():
+        """采集端向最近用过的映射端口发下行探测。
+
+        body: {"target": "latest" | "previous" | "<端口号>"}
+        """
+        body = request.get_json(silent=True) or {}
+        target = body.get("target", "latest")
+        try:
+            return jsonify(drill_runner.probe(str(target)))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 409
+
+    @app.get("/api/drills/current")
+    def api_drill_current():
+        status = drill_runner.get_current()
+        return jsonify({"drill": status})
+
+    @app.get("/api/drills/history")
+    def api_drill_history():
+        return jsonify({"history": drill_runner.get_history()})
+
+    @app.get("/api/drills/<drill_id>")
+    def api_drill_get(drill_id: str):
+        status = drill_runner.get_drill(drill_id)
+        if status is None:
+            return jsonify({"error": "drill not found"}), 404
+        return jsonify({"drill": status})
+
     @app.errorhandler(404)
     def not_found(_err):
         if request.path.startswith("/api/"):
             return jsonify({"error": "not found"}), 404
-        return render_template("index.html", defaults=DEFAULT_PARAMS, profiles=load_profiles())
+        return render_template(
+            "index.html",
+            defaults=DEFAULT_PARAMS,
+            profiles=load_profiles(),
+            drill_defaults=DRILL_DEFAULT_PARAMS,
+            drill_profiles=load_drill_profiles(),
+        )
 
     return app
 

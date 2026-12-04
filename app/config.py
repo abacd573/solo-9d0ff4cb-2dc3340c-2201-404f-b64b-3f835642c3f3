@@ -10,6 +10,9 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SAMPLES_PATH = ROOT_DIR / "samples" / "profiles.json"
 DATA_DIR = Path(os.environ.get("ECN_DATA_DIR", str(ROOT_DIR / "data" / "runs")))
+DRILL_DATA_DIR = Path(
+    os.environ.get("DRILL_DATA_DIR", str(ROOT_DIR / "data" / "drills"))
+)
 
 # 所有可调参数及取值约束（API 与页面共用）；第三项为转换函数。
 PARAM_LIMITS = {
@@ -23,6 +26,31 @@ PARAM_LIMITS = {
     "decrease_factor": (0.1, 0.99, float),  # 收到 CE 回告后的速率乘子
     "recovery_factor": (1.0, 2.0, float),  # 持续无 CE 后的缓慢恢复乘子
 }
+
+# 空闲保活演练参数（与 ECN 试跑参数独立，同一页面第二块）
+DRILL_PARAM_LIMITS = {
+    "drill_duration_s": (1, 600, float),       # 演练总时长（秒），到点自动收尾
+    "idle_timeout_s": (0.5, 120, float),       # 出口映射空闲时限
+    "business_rate_pps": (0.2, 100, float),    # 终端业务发包速率
+    "business_packet_size": (24, 1500, int),   # 业务包 UDP 载荷字节
+    "keepalive_interval_s": (0.15, 120, float),  # 固定保活周期
+    "keepalive_lead_s": (0.05, 60, float),     # 推迟保活：距到期提前量
+    "probe_packet_size": (21, 1500, int),      # 下行探测 UDP 载荷字节
+}
+
+DRILL_DEFAULT_PARAMS = {
+    "drill_duration_s": 45,
+    "idle_timeout_s": 3.0,
+    "business_rate_pps": 5,
+    "business_packet_size": 64,
+    "keepalive_enabled": True,
+    "keepalive_mode": "fixed",          # fixed=固定周期, deferred=临近到期才发
+    "keepalive_interval_s": 1.0,
+    "keepalive_lead_s": 0.5,
+    "probe_packet_size": 48,
+}
+
+KEEPALIVE_MODES = ("fixed", "deferred")
 
 DEFAULT_PARAMS = {
     "rate_pps": 300,
@@ -72,6 +100,74 @@ def validate_params(raw: dict | None) -> dict:
     if params["decrease_factor"] >= 1.0:
         raise ValueError("decrease_factor 必须小于 1")
     return params
+
+
+def validate_drill_params(raw: dict | None) -> dict:
+    """校验空闲保活演练参数。"""
+    raw = raw or {}
+    params = dict(DRILL_DEFAULT_PARAMS)
+    for key, (lo, hi, caster) in DRILL_PARAM_LIMITS.items():
+        if key in raw and raw[key] is not None and raw[key] != "":
+            try:
+                value = caster(raw[key])
+            except (TypeError, ValueError):
+                raise ValueError(f"参数 {key} 不是合法数值: {raw[key]!r}")
+            if not (lo <= value <= hi):
+                raise ValueError(f"参数 {key} 必须在 [{lo}, {hi}] 之间，收到 {value}")
+            params[key] = value
+
+    for key in ("keepalive_enabled", "keepalive_mode"):
+        if key in raw and raw[key] is not None:
+            value = raw[key]
+            if key == "keepalive_mode":
+                if isinstance(value, str):
+                    value = value.strip().lower()
+                if value not in KEEPALIVE_MODES:
+                    raise ValueError(f"保活方式必须是 {KEEPALIVE_MODES} 之一，收到 {value!r}")
+                params[key] = value
+                continue
+            if isinstance(value, str):
+                params[key] = value.lower() in ("1", "true", "yes", "on", "是")
+            else:
+                params[key] = bool(value)
+
+    mode = params["keepalive_mode"]
+    # 固定周期必须短于空闲时限，否则保活来不及续期
+    if mode == "fixed" and params["keepalive_interval_s"] > params["idle_timeout_s"]:
+        raise ValueError(
+            f"固定保活周期 {params['keepalive_interval_s']}s 必须不大于空闲时限 "
+            f"{params['idle_timeout_s']}s"
+        )
+    # 推迟保活必须留出正到达余量：lead < idle_timeout
+    if mode == "deferred" and not (
+        0.05 <= params["keepalive_lead_s"] <= params["idle_timeout_s"] - 0.1
+    ):
+        raise ValueError(
+            f"推迟保活的提前量 {params['keepalive_lead_s']}s 必须小于空闲时限 "
+            f"{params['idle_timeout_s']}s 且不小于 0.05s"
+        )
+    return params
+
+
+def load_drill_profiles() -> list[dict]:
+    """读取 samples/keepalive-drills.json 中的保活演练样例。"""
+    path = ROOT_DIR / "samples" / "keepalive-drills.json"
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        profiles = data.get("profiles", [])
+        for p in profiles:
+            p["params"] = validate_drill_params(p.get("params"))
+        return profiles
+    except (OSError, ValueError, json.JSONDecodeError):
+        return [
+            {
+                "id": "keepalive-fixed",
+                "name": "内置回退样例",
+                "description": "终端静默期用固定周期保活。",
+                "params": dict(DRILL_DEFAULT_PARAMS),
+            }
+        ]
 
 
 def load_profiles() -> list[dict]:
